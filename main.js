@@ -7,6 +7,9 @@ const { app, BrowserWindow, protocol, net, shell, ipcMain, Menu, dialog } = requ
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const ai = require('./ai-connect.js');
 
 const ROOT = path.join(__dirname, 'app');
 const RELEASES = 'https://api.github.com/repos/luciencard/scratchcode-desktop/releases/latest';
@@ -104,6 +107,64 @@ function createWindow () {
   });
 }
 
+// ---------- Serveur MCP : pont local vers le projet ouvert (127.0.0.1, jeton) ----------
+const bridgeFile = () => path.join(app.getPath('userData'), 'mcp-bridge.json');
+function mcpCommand () {
+  return { command: process.execPath, args: [path.join(__dirname, 'mcp-server.js')], env: { ELECTRON_RUN_AS_NODE: '1', SC_BRIDGE: bridgeFile() } };
+}
+const PAGE = {
+  // Cherche un sprite par son nom (ou la Scène) dans le projet ouvert
+  find: `const vm = window.scratchcode.vm, want = String(P.sprite || '').trim();
+    const t = /^(scène|scene|stage|arrière-plan|arriere-plan)$/i.test(want) ? vm.runtime.getTargetForStage() : vm.runtime.targets.find(x => x.isOriginal && !x.isStage && x.getName() === want);
+    if (!t) throw new Error('Sprite introuvable : « ' + want + ' ». Sprites : ' + vm.runtime.targets.filter(x => x.isOriginal && !x.isStage).map(x => x.getName()).join(', '));`,
+  project_status: `const vm = window.scratchcode.vm, st = vm.runtime.getTargetForStage();
+    return { titre: (document.getElementById('title') || {}).value || '', sprites: vm.runtime.targets.filter(x => x.isOriginal && !x.isStage).map(x => x.getName()),
+      enEdition: vm.editingTarget ? (vm.editingTarget.isStage ? 'Scène' : vm.editingTarget.getName()) : null, lance: vm.runtime.threads.length > 0,
+      variables: Object.fromEntries(Object.values(st.variables).filter(v => v.type === '' || v.type === 'list').map(v => [v.name, v.value])) };`,
+  get_code: `FIND; vm.setEditingTarget(t.id); await new Promise(r => setTimeout(r, 60)); return window.scratchcode.editor.getText();`,
+  set_code: `FIND; const errs = await window.scratchcode.setCode(t, String(P.code || ''));
+    if (vm.editingTarget !== t) vm.setEditingTarget(t.id); else window.scratchcode.editor.setText(String(P.code || ''));
+    return errs && errs.length ? { applique: false, erreurs: errs.map(e => typeof e === 'string' ? e : { ligne: e.line || e.ligne, message: e.message || e.msg || JSON.stringify(e) }) } : { applique: true };`,
+  run_project: `window.scratchcode.vm.greenFlag(); return 'Drapeau vert cliqué.';`,
+  stop_project: `window.scratchcode.vm.stopAll(); return 'Projet arrêté.';`,
+  stageRect: `const r = document.getElementById('stage').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };`
+};
+async function pageCall (method, params) {
+  const body = PAGE[method].replace('FIND;', PAGE.find);
+  return win.webContents.executeJavaScript(`(async () => { const P = ${JSON.stringify(params || {})}; ${body} })()`, true);
+}
+function startBridge () {
+  const token = crypto.randomBytes(24).toString('hex');
+  const server = http.createServer((req, res) => {
+    const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (req.method !== 'POST' || req.url !== '/mcp' || req.headers.origin) return reply(404, { error: 'introuvable' });
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 2e6) req.destroy(); });
+    req.on('end', async () => {
+      let msg;
+      try { msg = JSON.parse(body); } catch { return reply(400, { error: 'JSON invalide' }); }
+      if (!msg || typeof msg.token !== 'string' || msg.token.length !== token.length || !crypto.timingSafeEqual(Buffer.from(msg.token), Buffer.from(token))) return reply(403, { error: 'Jeton refusé.' });
+      try {
+        if (!win || win.isDestroyed()) throw new Error("La fenêtre de ScratchCode n'est pas ouverte.");
+        if (msg.method === 'screenshot') {
+          const r = await pageCall('stageRect');
+          const img = await win.webContents.capturePage({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+          return reply(200, { result: { png: img.toPNG().toString('base64') } });
+        }
+        if (!PAGE[msg.method] || msg.method === 'find' || msg.method === 'stageRect') throw new Error('Méthode inconnue.');
+        reply(200, { result: await pageCall(msg.method, msg.params) });
+      } catch (e) { reply(200, { error: String(e && e.message || e).replace(/^Error: /, '') }); }
+    });
+  });
+  server.listen(0, '127.0.0.1', () => {
+    try { fs.writeFileSync(bridgeFile(), JSON.stringify({ port: server.address().port, token, pid: process.pid }), { mode: 0o600 }); } catch {}
+  });
+  app.on('will-quit', () => { try { const b = JSON.parse(fs.readFileSync(bridgeFile(), 'utf8')); if (b.pid === process.pid) fs.unlinkSync(bridgeFile()); } catch {} });
+}
+ipcMain.handle('ai:list', () => ai.list());
+ipcMain.handle('ai:connect', (_e, id) => ai.connect(id, mcpCommand()));
+ipcMain.handle('ai:disconnect', (_e, id) => ai.disconnect(id));
+
 function sendFile (file) {
   if (!file || !win) return;
   fs.readFile(file, (err, buf) => {
@@ -162,6 +223,7 @@ app.whenReady().then(() => {
   ]) : null);
   ipcMain.handle('app-ready', () => { const f = pendingFile; pendingFile = null; if (f) setTimeout(() => sendFile(f), 300); return true; });
   createWindow();
+  if (!process.env.SC_SMOKE) startBridge();
   if (!process.env.SC_SMOKE) setTimeout(checkForUpdate, 8000);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
