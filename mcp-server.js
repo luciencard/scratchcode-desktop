@@ -36,13 +36,13 @@ function bridge (method, params = {}, timeout = 30000) {
 const S = (props = {}, req = []) => ({ type: 'object', properties: props, required: req, additionalProperties: false });
 const SPRITE = { type: 'string', description: 'Nom du sprite, ou « Scène » pour l\'arrière-plan' };
 const TOOLS = [
-  { name: 'get_guide', description: 'Guide de la syntaxe ScratchCode (chaque bloc Scratch 3 en une ligne de texte) et règles de contenu. À lire avant d\'écrire du code.', schema: S() },
-  { name: 'project_status', description: 'Projet ouvert dans ScratchCode : titre, sprites, sprite en cours d\'édition, variables de la Scène, jeu lancé ou non.', schema: S() },
-  { name: 'get_code', description: 'Code ScratchCode (texte) d\'un sprite ou de la Scène.', schema: S({ sprite: SPRITE }, ['sprite']) },
-  { name: 'set_code', description: 'Remplace le code d\'un sprite ou de la Scène. Le code est compilé en blocs ; s\'il y a des erreurs, rien n\'est appliqué et elles sont renvoyées avec leur ligne.', schema: S({ sprite: SPRITE, code: { type: 'string', description: 'Code ScratchCode complet du sprite' } }, ['sprite', 'code']) },
-  { name: 'run_project', description: 'Clique sur le drapeau vert.', schema: S() },
-  { name: 'stop_project', description: 'Arrête le projet (bouton stop).', schema: S() },
-  { name: 'screenshot', description: 'Capture de la scène (ce que voit le joueur).', schema: S() }
+  { name: 'get_guide', title: 'Guide ScratchCode', ro: true, description: 'Guide de la syntaxe ScratchCode (chaque bloc Scratch 3 en une ligne de texte) et règles de contenu. À lire avant d\'écrire du code.', schema: S() },
+  { name: 'project_status', title: 'Projet ouvert', ro: true, description: 'Projet ouvert dans ScratchCode : titre, sprites, sprite en cours d\'édition, variables de la Scène, jeu lancé ou non.', schema: S() },
+  { name: 'get_code', title: 'Lire le code', ro: true, description: 'Code ScratchCode (texte) d\'un sprite ou de la Scène.', schema: S({ sprite: SPRITE }, ['sprite']) },
+  { name: 'set_code', title: 'Écrire le code', description: 'Remplace le code d\'un sprite ou de la Scène. Le code est compilé en blocs ; s\'il y a des erreurs, rien n\'est appliqué et elles sont renvoyées avec leur ligne.', schema: S({ sprite: SPRITE, code: { type: 'string', description: 'Code ScratchCode complet du sprite' } }, ['sprite', 'code']) },
+  { name: 'run_project', title: 'Drapeau vert', description: 'Clique sur le drapeau vert.', schema: S() },
+  { name: 'stop_project', title: 'Arrêter', description: 'Arrête le projet (bouton stop).', schema: S() },
+  { name: 'screenshot', title: 'Capture de la scène', ro: true, description: 'Capture de la scène (ce que voit le joueur).', schema: S() }
 ];
 
 async function callTool (name, a) {
@@ -69,12 +69,12 @@ async function handle (msg) {
         return ok(id, {
           protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'scratchcode', title: 'ScratchCode', version: VERSION },
+          serverInfo: { name: 'scratchcode-app', title: 'ScratchCode (application)', version: VERSION, websiteUrl: 'https://scratchcode.web.app/telecharger/', icons: [{ src: 'https://scratchcode.web.app/scratchcode/favicon.svg', mimeType: 'image/svg+xml' }] },
           instructions: 'ScratchCode est un éditeur Scratch 3 où chaque bloc s\'écrit en texte. Lis get_guide, puis project_status. Écris le code avec set_code (il est vérifié), lance run_project et regarde le résultat avec screenshot.'
         });
       }
       case 'ping': return ok(id, {});
-      case 'tools/list': return ok(id, { tools: TOOLS.map(t => ({ name: t.name, description: t.description, inputSchema: t.schema })) });
+      case 'tools/list': return ok(id, { tools: TOOLS.map(t => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.schema, annotations: { title: t.title, readOnlyHint: !!t.ro, openWorldHint: false } })) });
       case 'tools/call': {
         try {
           const r = await callTool(params.name, params.arguments || {});

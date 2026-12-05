@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const NAME = 'scratchcode';
+const NAME = 'scratchcode-app';   // « scratchcode » est le serveur web (claude.ai, ChatGPT, Gemini)
+const OLD = 'scratchcode';
 
 function whichCmd (name) {
   const r = process.platform === 'win32' ? spawnSync('where', [name], { encoding: 'utf8', windowsHide: true }) : spawnSync('which', [name], { encoding: 'utf8' });
@@ -87,10 +88,27 @@ function claudeCliRun (cli, args) {
 function list () {
   return targets().map(t => ({ id: t.id, group: t.group, label: t.label, installed: t.installed, connected: connected(t) }));
 }
+// Ancienne entrée (ScratchCode 2.3.0) : seulement si c'est bien l'application (commande locale), jamais le serveur web.
+function removeOld (t) {
+  try {
+    if (t.kind === 'toml') {
+      const txt = fs.readFileSync(t.file, 'utf8');
+      const out = [], removed = []; let skip = false;
+      for (const line of txt.split(/\r?\n/)) { const h = line.match(/^\s*\[([^\]]+)\]\s*$/); if (h) skip = new RegExp(`^mcp_servers\\.${OLD}(\\.|$)`).test(h[1].trim()); (skip ? removed : out).push(line); }
+      if (!removed.some(l => /mcp-server\.js/.test(l))) return;   // pas l'application : on n'y touche pas
+      fs.writeFileSync(t.file, out.join('\n'));
+      return;
+    }
+    const cfg = JSON.parse(fs.readFileSync(t.file, 'utf8'));
+    const e = cfg.mcpServers && cfg.mcpServers[OLD];
+    if (e && Array.isArray(e.args) && e.args.some(a => /mcp-server\.js$/.test(String(a)))) editJson(t.file, c => { delete c.mcpServers[OLD]; });
+  } catch { /* rien à retirer */ }
+}
 function connect (id, cmd) {
   const t = targets().find(x => x.id === id);
   if (!t) throw new Error('Assistant inconnu.');
   if (!t.installed) throw new Error(`${t.label} n'est pas installé sur cet ordinateur.`);
+  removeOld(t);
   if (t.kind === 'toml') { editToml(t.file, cmd); return { label: t.label, note: t.note }; }
   if (t.kind === 'claude' && t.cli) {
     claudeCliRun(t.cli, ['mcp', 'remove', '-s', 'user', NAME]);
